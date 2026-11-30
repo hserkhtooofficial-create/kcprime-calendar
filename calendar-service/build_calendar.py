@@ -129,6 +129,7 @@ def fed_feed_eves() -> dict[int, set[date]]:
 
 
 # ---------------- checks and files ----------------
+PC_FRESH_DAYS = 4                                              # see pc-check.txt in main()
 LIMITS = {"NFP": (10, 13, "jobs-report dates"), "FOMC_EVE": (7, 9, "FOMC eves")}
 
 
@@ -182,12 +183,29 @@ def main() -> None:
     ap.add_argument("--output-dir", type=Path, default=Path("public"))
     ap.add_argument("--verified-dir", type=Path, default=HERE / "verified")
     ap.add_argument("--override-dir", type=Path, default=HERE / "override")
+    ap.add_argument("--pc-check", action="store_true",
+                    help="run on the owner's PC (pc_check.ps1): record the result in verified/pc-check.txt for the cloud job")
     a = ap.parse_args()
     today = datetime.now(timezone.utc).date()
     years = range(a.start_year, today.year + a.future_years + 1)
     a.output_dir.mkdir(parents=True, exist_ok=True)
     a.verified_dir.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = []
+    # Since 2026-11-28 BLS and FRED refuse GitHub's servers (403), while they answer a home connection. The owner's PC checks
+    # them every day (pc_check.ps1) and commits verified/ with pc-check.txt. A cloud run that can't reach BLS or FRED itself
+    # then relies on a PC check from the last PC_FRESH_DAYS days: those failures are notes, not alerts, and the PC check's own
+    # warnings are passed on. When the PC check is older, the failures are alerts again, with when the PC last checked.
+    pc_file, pc_last, pc_warn = a.verified_dir / "pc-check.txt", None, []
+    if not a.pc_check and pc_file.exists():
+        for line in pc_file.read_text(encoding="utf-8").splitlines():
+            k, _, v = line.partition("=")
+            if k == "LastCheckUtc":
+                pc_last = datetime.fromisoformat(v.strip())
+            elif k == "WARN":
+                pc_warn.append(v.strip())
+    pc_age = None if pc_last is None else (datetime.now(timezone.utc) - pc_last).total_seconds() / 86400
+    pc_fresh = pc_age is not None and pc_age <= PC_FRESH_DAYS
+    cloud_notes: list[str] = []                                # source failures a fresh PC check covers
 
     def attempt(what, fn, main_source=True):
         try:
@@ -195,7 +213,7 @@ def main() -> None:
         except Exception as exc:
             msg = f"{what} download failed: {type(exc).__name__}: {str(exc)[:120]}"
             if main_source:
-                warnings.append(msg)
+                (cloud_notes if pc_fresh and what == "BLS" else warnings).append(msg)
             else:
                 print("note:", msg)                            # a second source: see failing_since below
             return None
@@ -213,7 +231,7 @@ def main() -> None:
     if health_file.exists():
         health = dict(l.split("=", 1) for l in health_file.read_text(encoding="utf-8").splitlines() if "=" in l)
     for name, ok in (("FRED", all(v is not None for v in fred.values())), ("FED_FEED", feed is not None)):
-        if ok:
+        if ok or name == "FRED" and pc_fresh:
             health.pop(name, None)
         else:
             since = health.setdefault(name, today.isoformat())
@@ -272,7 +290,7 @@ def main() -> None:
         elif old:
             out.write_text(old, encoding="utf-8")
             if year <= today.year or year == today.year + 1 and today.month >= 10:
-                warnings.append(f"{year}: no usable source ({nfp_src if nfp is None else eve_src}); published the last verified copy")
+                (cloud_notes if pc_fresh and nfp is None and eves is not None else warnings).append(f"{year}: no usable source ({nfp_src if nfp is None else eve_src}); published the last verified copy")
         elif year > today.year:
             print(f"{year}: not published yet ({nfp_src if nfp is None else eve_src})")   # next year's dates are not all out yet
             if year == today.year + 1 and today.month >= 11:
@@ -285,6 +303,18 @@ def main() -> None:
         lines = out.read_text(encoding="utf-8").splitlines()
         print(f"{year}: {lines[2]} | {lines[3]} | {lines[4]}")
 
+    if not a.pc_check and bls is None:
+        if pc_fresh:
+            warnings.extend(f"home PC check: {w}" for w in pc_warn)
+        else:
+            warnings.append("the home PC check (pc_check.ps1) " + ("has never run" if pc_last is None else
+                            f"last ran {pc_last:%b %d} ({pc_age:.0f} days ago)") + "; BLS and FRED refuse GitHub's servers, so the"
+                            " dates can only be checked from the PC. Switch the PC on, or run pc_check.ps1 by hand")
+    for n in cloud_notes:
+        print("note (home PC check from", f"{pc_last:%b %d %H:%M} UTC covers it):", n)
+    if a.pc_check:
+        pc_file.write_text("\n".join([f"LastCheckUtc={datetime.now(timezone.utc).isoformat()}", f"Warnings={len(warnings)}"]
+                                     + [f"WARN={w}" for w in warnings]) + "\n", encoding="utf-8")
     status = [f"LastRunUtc={datetime.now(timezone.utc).isoformat()}", f"Warnings={len(warnings)}"] + [f"WARN={w}" for w in warnings]
     (a.output_dir / "status.txt").write_text("\n".join(status) + "\n", encoding="utf-8")
     (a.output_dir.parent / "warnings.txt").write_text("\n".join(warnings) + ("\n" if warnings else ""), encoding="utf-8")

@@ -36,6 +36,12 @@ else the second one. When both have the year and disagree, or a published date c
 
 - `verified/`: the last dates that passed, committed by the job. When neither source gives a real year, this copy is published
   again. `verified/second-sources.txt` remembers since when a second source has failed (warning after a week).
+- `verified/pc-check.txt` and `pc_check.ps1` (since 2026-11-29): BLS and FRED refuse GitHub's servers (403 from Nov 28 2026)
+  but answer a home connection. The owner's PC runs `pc_check.ps1` every morning (Windows Task Scheduler, "KC Prime calendar
+  check"; log in `%LOCALAPPDATA%\KCPrimeCalendar\pc_check.log`): it runs this script with `--pc-check`, which writes the result to
+  `pc-check.txt`, and pushes `verified/`; the push starts the cloud job. A cloud run that can't reach BLS or FRED treats that as a
+  note while the PC check is at most 4 days old and passes on the PC check's own warnings; after 4 days it alerts again and
+  says when the PC last checked.
 - `override/`: the team's emergency fix, see `override/README.md`.
 - `status.txt` (published next to the calendars): when the job last ran and its warnings. The license server reads it every
   5 minutes and sends team phone alerts (Code/LicenseServer/api/_calendar.js in the kcprime-project repo). A run with warnings
